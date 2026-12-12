@@ -1,0 +1,6 @@
+{
+  "name": "InfraDrill",
+  "description": "Mobile-first PWA kuis dan latihan infrastruktur sistem berbasis soal buatan pengguna untuk sintaks CLI/PowerShell, urutan prosedur, dan konsep server.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
