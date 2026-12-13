@@ -2,7 +2,7 @@ const ADMIN_SESSION_KEY = 'infradrill_admin_session_v1';
 
 // SHA-256 hex digest of "admin:admin"
 const EXPECTED_CREDENTIAL_SHA256 =
-  '78b80194842f59326130d9663eb1e920a2aa5aa29018412277b933c3b4fb81bb';
+  '8da193366e1554c08b2870c50f737b9587c3372b656151c4a96028af26f51334';
 
 function fnv1aDigest(input: string): string {
   let hash = 0x811c9dc5;
@@ -36,7 +36,7 @@ export async function verifyAdminCredentials(
     return digest === EXPECTED_CREDENTIAL_SHA256;
   }
 
-  return fnv1aDigest(payload) === 'b7e7f6f7';
+  return fnv1aDigest(payload) === 'ef898f49';
 }
 
 export function isAdminSessionActive(): boolean {
