@@ -188,9 +188,9 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
         <div className="flex items-start gap-3">
           <HardDrive className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
           <div>
-            <h2 className="text-sm font-semibold text-slate-200">Penyimpanan Lokal Browser</h2>
+            <h2 className="text-sm font-semibold text-slate-200">Penyimpanan IndexedDB Browser</h2>
             <p className="text-xs text-slate-400 font-mono tabular-nums mt-0.5">
-              Terpakai {formatBytes(storageUsage.usedBytes)} dari estimasi ~5.0 MB ({storageUsage.percentUsed}%)
+              Data tersimpan {formatBytes(storageUsage.usedBytes)} dari estimasi kuota ~{formatBytes(storageUsage.estimatedLimitBytes)}
             </p>
           </div>
         </div>

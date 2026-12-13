@@ -18,7 +18,7 @@ interface QuestionBuilderProps {
   tracks: string[];
   onAddTrack: (name: string) => void;
   editingQuestion: Question | null;
-  onSaveQuestion: (question: Question, isEditing: boolean) => void;
+  onSaveQuestion: (question: Question, isEditing: boolean) => Promise<void> | void;
   onCancelEdit: () => void;
   onZoomImage: (img: ImageAttachment) => void;
 }
@@ -177,7 +177,7 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
     setSteps(copy);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setSavedBanner(null);
@@ -245,10 +245,10 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
     }
 
     try {
-      onSaveQuestion(base, isEditingExisting);
+      await onSaveQuestion(base, isEditingExisting);
       if (!isEditingExisting) {
         resetForm();
-        setSavedBanner('Soal baru berhasil disimpan ke bank soal.');
+        setSavedBanner('Soal baru berhasil disimpan ke IndexedDB.');
       }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Gagal menyimpan soal.');

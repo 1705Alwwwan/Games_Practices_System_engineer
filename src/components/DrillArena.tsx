@@ -19,6 +19,7 @@ import { evaluateSyntaxAnswer } from '../utils/storage';
 import { ResilientImagePreview } from './ImageLightbox';
 
 interface DrillArenaProps {
+  isAdmin: boolean;
   questions: Question[];
   tracks: string[];
   progress: UserProgress;
@@ -63,6 +64,7 @@ function buildShuffledOrdering(steps: string[]): string[] {
 }
 
 export const DrillArena: React.FC<DrillArenaProps> = ({
+  isAdmin,
   questions,
   tracks,
   progress,
@@ -275,29 +277,33 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
         <div className="rounded-2xl border border-slate-800 bg-[#121824] p-6 sm:p-10 text-center">
           <Terminal className="w-10 h-10 text-emerald-400 mx-auto" />
           <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-100">
-            Studio Latihan Infrastruktur Pribadi Anda
+            {isAdmin ? 'Bank Soal Masih Kosong' : 'Belum Ada Paket Soal Tersedia'}
           </h1>
           <p className="mt-2.5 text-sm text-slate-400 leading-relaxed max-w-lg mx-auto">
-            Belum ada soal tersimpan di perangkat ini. Buat soal CLI/PowerShell, urutan prosedur, atau kuis konsep Anda sendiri—atau muat 3 contoh ringkas untuk langsung mencoba arena latihan.
+            {isAdmin
+              ? 'Belum ada soal tersimpan di IndexedDB. Buat soal CLI/PowerShell, urutan prosedur, atau pilihan ganda baru untuk dipublikasikan ke Visitor.'
+              : 'Admin belum mempublikasikan soal latihan pada perangkat ini. Silakan login sebagai Admin untuk menambahkan soal baru.'}
           </p>
-          <div className="mt-7 flex flex-col sm:flex-row items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={onGoToBuilder}
-              className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 text-sm font-semibold text-slate-950 transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              Buat Soal Pertama
-            </button>
-            <button
-              type="button"
-              onClick={onLoadStarterSamples}
-              className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-[#161f30] hover:bg-slate-800 px-5 text-sm font-medium text-slate-200 transition-colors"
-            >
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              Muat 3 Contoh Soal Awal
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="mt-7 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={onGoToBuilder}
+                className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 text-sm font-semibold text-slate-950 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                Buat Soal Pertama
+              </button>
+              <button
+                type="button"
+                onClick={onLoadStarterSamples}
+                className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-[#161f30] hover:bg-slate-800 px-5 text-sm font-medium text-slate-200 transition-colors"
+              >
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                Muat 3 Contoh Soal Awal
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -310,13 +316,24 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
     const accuracy = total > 0 ? Math.round((correctCount / total) * 100) : 0;
     const missedQuestions = sessionResults.filter((r) => !r.isCorrect).map((r) => r.question);
 
+    const trackBreakdown = sessionResults.reduce<Record<string, { total: number; correct: number }>>(
+      (acc, item) => {
+        const key = item.question.track;
+        if (!acc[key]) acc[key] = { total: 0, correct: 0 };
+        acc[key].total += 1;
+        if (item.isCorrect) acc[key].correct += 1;
+        return acc;
+      },
+      {}
+    );
+
     return (
       <div className="max-w-3xl mx-auto space-y-6">
         <div className="rounded-2xl border border-slate-800 bg-[#121824] p-6 sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
             <div>
               <p className="text-xs font-medium text-emerald-400">Sesi Latihan Selesai</p>
-              <h1 className="mt-1 text-2xl font-bold text-slate-100">Ringkasan Hasil</h1>
+              <h1 className="mt-1 text-2xl font-bold text-slate-100">Ringkasan Skor & Akurasi</h1>
             </div>
             <div className="text-right tabular-nums">
               <div className="text-3xl font-bold font-mono text-slate-100">{accuracy}%</div>
@@ -326,7 +343,27 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
             </div>
           </div>
 
-          <div className="mt-5 divide-y divide-slate-800/70">
+          {/* Per-category accuracy breakdown */}
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3 pb-5 border-b border-slate-800">
+            {Object.entries(trackBreakdown).map(([trackName, stat]) => {
+              const pct = Math.round((stat.correct / stat.total) * 100);
+              return (
+                <div key={trackName} className="rounded-xl border border-slate-800 bg-[#0b0f17] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-200 truncate">{trackName}</span>
+                    <span className="font-mono text-emerald-400 tabular-nums shrink-0">
+                      {stat.correct}/{stat.total} ({pct}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 divide-y divide-slate-800/70">
             {sessionResults.map((res, idx) => (
               <div key={`${res.question.id}-${idx}`} className="py-3.5 flex items-start justify-between gap-4">
                 <div className="min-w-0">
@@ -364,13 +401,21 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
             )}
             <button
               type="button"
+              onClick={() => startSession(sessionQueue)}
+              className="min-h-[48px] inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#161f30] hover:bg-slate-800 px-5 text-sm font-medium text-slate-100 transition-colors"
+            >
+              <RotateCcw className="w-4 h-4 text-emerald-400" />
+              Ulangi Tes Ini
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setSessionQueue(null);
                 setIsSummary(false);
               }}
               className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 text-sm font-semibold text-slate-950 transition-colors"
             >
-              Atur Sesi Baru
+              Pilih Paket Lain
             </button>
           </div>
         </div>
@@ -823,12 +868,15 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
               onChange={(e) => setFilterTrack(e.target.value)}
               className="w-full min-h-[44px] rounded-xl border border-slate-700 bg-[#0b0f17] px-3.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
             >
-              <option value="ALL">Semua Kategori</option>
-              {tracks.map((tr) => (
-                <option key={tr} value={tr}>
-                  {tr}
-                </option>
-              ))}
+              <option value="ALL">Semua Kategori ({questions.length})</option>
+              {tracks.map((tr) => {
+                const count = questions.filter((q) => q.track === tr).length;
+                return (
+                  <option key={tr} value={tr}>
+                    {tr} ({count})
+                  </option>
+                );
+              })}
             </select>
           </div>
 

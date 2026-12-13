@@ -1,3 +1,4 @@
+import { createStore, get, set } from 'idb-keyval';
 import {
   AppBackupPayload,
   DEFAULT_TRACKS,
@@ -7,12 +8,21 @@ import {
   UserProgress,
 } from '../types';
 
-const KEYS = {
+const LEGACY_KEYS = {
   QUESTIONS: 'infradrill_questions_v1',
   TRACKS: 'infradrill_tracks_v1',
   PROGRESS: 'infradrill_progress_v1',
   INITIALIZED: 'infradrill_initialized_v1',
 };
+
+const IDB_KEYS = {
+  QUESTIONS: 'questions_v1',
+  TRACKS: 'tracks_v1',
+  PROGRESS: 'progress_v1',
+  INITIALIZED: 'initialized_v1',
+};
+
+const infraStore = createStore('infradrill-db', 'keyval');
 
 export const EMPTY_PROGRESS: UserProgress = {
   streakDays: 0,
@@ -98,104 +108,169 @@ export class StorageQuotaError extends Error {
   }
 }
 
-function safeSetItem(key: string, value: string): void {
+export interface HydratedAppData {
+  questions: Question[];
+  tracks: string[];
+  progress: UserProgress;
+}
+
+function parseLegacyJson<T>(key: string): T | null {
   try {
-    localStorage.setItem(key, value);
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Loads questions, custom tracks, and progress from IndexedDB.
+ * Migrates any existing localStorage data on first run, and seeds 3 starter
+ * sample questions on fresh install so Visitors can test immediately.
+ */
+export async function hydrateAppData(): Promise<HydratedAppData> {
+  try {
+    const [initialized, idbQuestions, idbTracks, idbProgress] = await Promise.all([
+      get<boolean>(IDB_KEYS.INITIALIZED, infraStore),
+      get<Question[]>(IDB_KEYS.QUESTIONS, infraStore),
+      get<string[]>(IDB_KEYS.TRACKS, infraStore),
+      get<UserProgress>(IDB_KEYS.PROGRESS, infraStore),
+    ]);
+
+    if (initialized) {
+      const tracks =
+        Array.isArray(idbTracks) && idbTracks.length > 0
+          ? Array.from(new Set([...DEFAULT_TRACKS, ...idbTracks]))
+          : [...DEFAULT_TRACKS];
+
+      const progress: UserProgress = {
+        ...EMPTY_PROGRESS,
+        ...(idbProgress || {}),
+        trackStats:
+          idbProgress?.trackStats && typeof idbProgress.trackStats === 'object'
+            ? idbProgress.trackStats
+            : {},
+        wrongQueueIds: Array.isArray(idbProgress?.wrongQueueIds)
+          ? idbProgress.wrongQueueIds
+          : [],
+        history: Array.isArray(idbProgress?.history) ? idbProgress.history : [],
+      };
+
+      return {
+        questions: Array.isArray(idbQuestions) ? idbQuestions : [],
+        tracks,
+        progress,
+      };
+    }
+
+    // Check if legacy localStorage data exists and migrate it cleanly
+    const legacyInitialized = localStorage.getItem(LEGACY_KEYS.INITIALIZED) === 'true';
+    const legacyQuestions = parseLegacyJson<Question[]>(LEGACY_KEYS.QUESTIONS);
+    const legacyTracks = parseLegacyJson<string[]>(LEGACY_KEYS.TRACKS);
+    const legacyProgress = parseLegacyJson<UserProgress>(LEGACY_KEYS.PROGRESS);
+
+    const initialQuestions =
+      legacyInitialized && Array.isArray(legacyQuestions)
+        ? legacyQuestions
+        : createStarterSampleQuestions();
+
+    const initialTracks =
+      Array.isArray(legacyTracks) && legacyTracks.length > 0
+        ? Array.from(new Set([...DEFAULT_TRACKS, ...legacyTracks]))
+        : [...DEFAULT_TRACKS];
+
+    const initialProgress: UserProgress = legacyProgress
+      ? {
+          ...EMPTY_PROGRESS,
+          ...legacyProgress,
+          trackStats: legacyProgress.trackStats || {},
+          wrongQueueIds: Array.isArray(legacyProgress.wrongQueueIds)
+            ? legacyProgress.wrongQueueIds
+            : [],
+          history: Array.isArray(legacyProgress.history) ? legacyProgress.history : [],
+        }
+      : { ...EMPTY_PROGRESS };
+
+    await Promise.all([
+      set(IDB_KEYS.QUESTIONS, initialQuestions, infraStore),
+      set(IDB_KEYS.TRACKS, initialTracks, infraStore),
+      set(IDB_KEYS.PROGRESS, initialProgress, infraStore),
+      set(IDB_KEYS.INITIALIZED, true, infraStore),
+    ]);
+
+    return {
+      questions: initialQuestions,
+      tracks: initialTracks,
+      progress: initialProgress,
+    };
+  } catch {
+    // Fallback if IndexedDB is blocked (e.g., strict private mode)
+    return {
+      questions: createStarterSampleQuestions(),
+      tracks: [...DEFAULT_TRACKS],
+      progress: { ...EMPTY_PROGRESS },
+    };
+  }
+}
+
+export async function saveQuestions(questions: Question[]): Promise<void> {
+  try {
+    await set(IDB_KEYS.QUESTIONS, questions, infraStore);
+    await set(IDB_KEYS.INITIALIZED, true, infraStore);
   } catch (err) {
-    if (
-      err instanceof DOMException &&
-      (err.name === 'QuotaExceededError' ||
-        err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
-        err.code === 22)
-    ) {
+    if (err instanceof DOMException && err.name === 'QuotaExceededError') {
       throw new StorageQuotaError(
-        'Penyimpanan lokal browser (localStorage) penuh. Ekspor backup JSON terlebih dahulu, lalu hapus gambar berukuran besar atau soal yang tidak terpakai.'
+        'Kapasitas IndexedDB browser penuh. Ekspor backup JSON terlebih dahulu, lalu hapus soal atau gambar yang tidak terpakai.'
       );
     }
     throw err;
   }
 }
 
-export function isAppInitialized(): boolean {
-  return localStorage.getItem(KEYS.INITIALIZED) === 'true';
-}
-
-export function markAppInitialized(): void {
-  safeSetItem(KEYS.INITIALIZED, 'true');
-}
-
-export function loadTracks(): string[] {
-  try {
-    const raw = localStorage.getItem(KEYS.TRACKS);
-    if (!raw) return [...DEFAULT_TRACKS];
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      const merged = Array.from(new Set([...DEFAULT_TRACKS, ...parsed.filter((t) => typeof t === 'string' && t.trim())]));
-      return merged;
-    }
-  } catch {
-    // Fallback to defaults
-  }
-  return [...DEFAULT_TRACKS];
-}
-
-export function saveTracks(tracks: string[]): void {
+export async function saveTracks(tracks: string[]): Promise<void> {
   const unique = Array.from(new Set(tracks.map((t) => t.trim()).filter(Boolean)));
-  safeSetItem(KEYS.TRACKS, JSON.stringify(unique));
+  await set(IDB_KEYS.TRACKS, unique, infraStore);
 }
 
-export function loadQuestions(): Question[] {
-  try {
-    const raw = localStorage.getItem(KEYS.QUESTIONS);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveQuestions(questions: Question[]): void {
-  safeSetItem(KEYS.QUESTIONS, JSON.stringify(questions));
-}
-
-export function loadProgress(): UserProgress {
-  try {
-    const raw = localStorage.getItem(KEYS.PROGRESS);
-    if (!raw) return { ...EMPTY_PROGRESS };
-    const parsed = JSON.parse(raw);
-    return {
-      ...EMPTY_PROGRESS,
-      ...parsed,
-      trackStats: parsed.trackStats && typeof parsed.trackStats === 'object' ? parsed.trackStats : {},
-      wrongQueueIds: Array.isArray(parsed.wrongQueueIds) ? parsed.wrongQueueIds : [],
-      history: Array.isArray(parsed.history) ? parsed.history : [],
-    };
-  } catch {
-    return { ...EMPTY_PROGRESS };
-  }
-}
-
-export function saveProgress(progress: UserProgress): void {
+export async function saveProgress(progress: UserProgress): Promise<void> {
   const trimmed: UserProgress = {
     ...progress,
     history: progress.history.slice(0, 100),
   };
-  safeSetItem(KEYS.PROGRESS, JSON.stringify(trimmed));
+  await set(IDB_KEYS.PROGRESS, trimmed, infraStore);
 }
 
-export function getStorageUsage(): StorageUsageInfo {
-  let usedBytes = 0;
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key && key.startsWith('infradrill_')) {
-      const val = localStorage.getItem(key) || '';
-      usedBytes += (key.length + val.length) * 2; // UTF-16 chars ≈ 2 bytes
+export async function getStorageUsage(
+  questions: Question[],
+  tracks: string[],
+  progress: UserProgress
+): Promise<StorageUsageInfo> {
+  const approxDataBytes =
+    new Blob([JSON.stringify({ questions, tracks, progress })]).size;
+
+  let estimatedLimitBytes = 250 * 1024 * 1024;
+  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      if (est.quota && est.quota > 0) {
+        estimatedLimitBytes = est.quota;
+      }
+    } catch {
+      // Ignore estimate errors
     }
   }
-  const estimatedLimitBytes = 5 * 1024 * 1024; // ~5 MB standard browser quota
-  const percentUsed = Math.min(100, Math.round((usedBytes / estimatedLimitBytes) * 100));
-  return { usedBytes, estimatedLimitBytes, percentUsed };
+
+  const percentUsed =
+    estimatedLimitBytes > 0
+      ? Math.min(100, Math.round((approxDataBytes / estimatedLimitBytes) * 1000) / 10)
+      : 0;
+
+  return {
+    usedBytes: approxDataBytes,
+    estimatedLimitBytes,
+    percentUsed,
+  };
 }
 
 export function getLocalDateString(date = new Date()): string {
@@ -205,7 +280,9 @@ export function getLocalDateString(date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function updateStreakOnAnswer(progress: UserProgress): { streakDays: number; lastPracticeDate: string } {
+export function updateStreakOnAnswer(
+  progress: UserProgress
+): { streakDays: number; lastPracticeDate: string } {
   const today = getLocalDateString();
   if (progress.lastPracticeDate === today) {
     return { streakDays: Math.max(1, progress.streakDays), lastPracticeDate: today };
@@ -279,7 +356,6 @@ export function parseBackupPayload(rawJson: string): { questions: Question[]; tr
     throw new Error('Format file JSON tidak valid.');
   }
 
-  // Support either full AppBackupPayload or raw array of Question
   const rawQuestions = Array.isArray(parsed) ? parsed : parsed.questions;
   if (!Array.isArray(rawQuestions)) {
     throw new Error('File JSON tidak memiliki daftar soal yang valid.');
@@ -297,7 +373,10 @@ export function parseBackupPayload(rawJson: string): { questions: Question[]; tr
     })
     .map((q) => ({
       ...q,
-      id: typeof q.id === 'string' && q.id.trim() ? q.id : `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id:
+        typeof q.id === 'string' && q.id.trim()
+          ? q.id
+          : `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       scenario: typeof q.scenario === 'string' ? q.scenario : '',
       tags: Array.isArray(q.tags) ? q.tags.filter((t) => typeof t === 'string') : [],
       createdAt: typeof q.createdAt === 'number' ? q.createdAt : Date.now(),

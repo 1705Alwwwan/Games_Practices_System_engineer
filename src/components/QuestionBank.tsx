@@ -129,9 +129,11 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
       {/* Header & Primary Actions */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800/80 pb-5">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-100">Bank Soal Anda</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100">
+            Admin Studio — Bank Soal
+          </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Kelola seluruh soal, skenario, lampiran gambar, dan backup JSON lokal Anda.
+            Kelola seluruh soal, skenario, gambar pendukung, dan backup JSON yang tersimpan di IndexedDB.
           </p>
         </div>
 
@@ -285,7 +287,7 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
               Menampilkan {filteredQuestions.length} dari {questions.length} soal
             </span>
             <span className="font-mono tabular-nums">
-              Memori lokal: {formatBytes(storageUsage.usedBytes)} / ~5.0 MB ({storageUsage.percentUsed}%)
+              IndexedDB: {formatBytes(storageUsage.usedBytes)} terpakai (kuota ~{formatBytes(storageUsage.estimatedLimitBytes)})
             </span>
           </div>
         </div>

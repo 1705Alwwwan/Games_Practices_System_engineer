@@ -1,12 +1,16 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   BarChart3,
   Database,
+  Lock,
+  LogOut,
   Play,
   PlusSquare,
+  ShieldCheck,
   Terminal,
   X,
 } from 'lucide-react';
+import { AdminLoginModal } from './components/AdminLoginModal';
 import { DrillArena, SessionMode } from './components/DrillArena';
 import { ImageLightbox } from './components/ImageLightbox';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -14,15 +18,13 @@ import { ProgressView } from './components/ProgressView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuestionBank } from './components/QuestionBank';
 import { QuestionBuilder } from './components/QuestionBuilder';
-import { ImageAttachment, Question, UserProgress } from './types';
+import { ImageAttachment, Question, StorageUsageInfo, UserProgress } from './types';
+import { isAdminSessionActive, setAdminSessionActive } from './utils/auth';
 import {
   createStarterSampleQuestions,
   EMPTY_PROGRESS,
   getStorageUsage,
-  loadProgress,
-  loadQuestions,
-  loadTracks,
-  markAppInitialized,
+  hydrateAppData,
   saveProgress,
   saveQuestions,
   saveTracks,
@@ -30,13 +32,25 @@ import {
   updateStreakOnAnswer,
 } from './utils/storage';
 
-type TabKey = 'drill' | 'bank' | 'builder' | 'progress';
+type TabKey = 'drill' | 'progress' | 'bank' | 'builder';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('drill');
-  const [questions, setQuestions] = useState<Question[]>(() => loadQuestions());
-  const [tracks, setTracks] = useState<string[]>(() => loadTracks());
-  const [progress, setProgress] = useState<UserProgress>(() => loadProgress());
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [isAdmin, setIsAdmin] = useState<boolean>(() => isAdminSessionActive());
+  const [showLoginModal, setShowLoginModal] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<TabKey>(() =>
+    isAdminSessionActive() ? 'bank' : 'drill'
+  );
+
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [tracks, setTracks] = useState<string[]>([]);
+  const [progress, setProgress] = useState<UserProgress>(EMPTY_PROGRESS);
+  const [storageUsage, setStorageUsage] = useState<StorageUsageInfo>({
+    usedBytes: 0,
+    estimatedLimitBytes: 250 * 1024 * 1024,
+    percentUsed: 0,
+  });
 
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
   const [forcedSingleQuestion, setForcedSingleQuestion] = useState<Question | null>(null);
@@ -44,27 +58,57 @@ export default function App() {
   const [zoomedImage, setZoomedImage] = useState<ImageAttachment | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
 
-  const storageUsage = useMemo(() => getStorageUsage(), [questions, tracks, progress]);
+  useEffect(() => {
+    let active = true;
+    hydrateAppData().then((data) => {
+      if (!active) return;
+      setQuestions(data.questions);
+      setTracks(data.tracks);
+      setProgress(data.progress);
+      setIsHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const persistQuestions = useCallback((next: Question[]) => {
+  useEffect(() => {
+    if (!isHydrated) return;
+    let active = true;
+    getStorageUsage(questions, tracks, progress).then((usage) => {
+      if (active) setStorageUsage(usage);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isHydrated, questions, tracks, progress]);
+
+  // Route protection: force non-admin users out of Admin-only tabs
+  useEffect(() => {
+    if (!isAdmin && (activeTab === 'bank' || activeTab === 'builder')) {
+      setActiveTab('drill');
+      setEditingQuestion(null);
+    }
+  }, [isAdmin, activeTab]);
+
+  const persistQuestions = useCallback(async (next: Question[]) => {
     try {
-      saveQuestions(next);
-      markAppInitialized();
+      await saveQuestions(next);
       setQuestions(next);
       setStorageError(null);
     } catch (err) {
       if (err instanceof StorageQuotaError) {
         setStorageError(err.message);
       } else {
-        setStorageError('Gagal menyimpan data ke penyimpanan lokal browser.');
+        setStorageError('Gagal menyimpan data ke penyimpanan IndexedDB.');
       }
       throw err;
     }
   }, []);
 
-  const persistTracks = useCallback((next: string[]) => {
+  const persistTracks = useCallback(async (next: string[]) => {
     try {
-      saveTracks(next);
+      await saveTracks(next);
       setTracks(next);
     } catch (err) {
       if (err instanceof StorageQuotaError) {
@@ -73,9 +117,9 @@ export default function App() {
     }
   }, []);
 
-  const persistProgress = useCallback((next: UserProgress) => {
+  const persistProgress = useCallback(async (next: UserProgress) => {
     try {
-      saveProgress(next);
+      await saveProgress(next);
       setProgress(next);
     } catch (err) {
       if (err instanceof StorageQuotaError) {
@@ -84,19 +128,37 @@ export default function App() {
     }
   }, []);
 
-  const handleAddTrack = (name: string) => {
-    const trimmed = name.trim();
-    if (!trimmed || tracks.includes(trimmed)) return;
-    persistTracks([...tracks, trimmed]);
+  const handleLoginSuccess = () => {
+    setAdminSessionActive(true);
+    setIsAdmin(true);
+    setShowLoginModal(false);
+    setActiveTab('bank');
   };
 
-  const handleSaveQuestion = (saved: Question, isEditing: boolean) => {
+  const handleLogout = () => {
+    setAdminSessionActive(false);
+    setIsAdmin(false);
+    setEditingQuestion(null);
+    if (activeTab === 'bank' || activeTab === 'builder') {
+      setActiveTab('drill');
+    }
+  };
+
+  const handleAddTrack = (name: string) => {
+    if (!isAdmin) return;
+    const trimmed = name.trim();
+    if (!trimmed || tracks.includes(trimmed)) return;
+    void persistTracks([...tracks, trimmed]);
+  };
+
+  const handleSaveQuestion = async (saved: Question, isEditing: boolean) => {
+    if (!isAdmin) return;
     const next = isEditing
       ? questions.map((q) => (q.id === saved.id ? saved : q))
       : [saved, ...questions];
-    persistQuestions(next);
+    await persistQuestions(next);
     if (!tracks.includes(saved.track)) {
-      persistTracks([...tracks, saved.track]);
+      await persistTracks([...tracks, saved.track]);
     }
     if (isEditing) {
       setEditingQuestion(null);
@@ -105,11 +167,13 @@ export default function App() {
   };
 
   const handleEditQuestion = (q: Question) => {
+    if (!isAdmin) return;
     setEditingQuestion(q);
     setActiveTab('builder');
   };
 
   const handleDuplicateQuestion = (q: Question) => {
+    if (!isAdmin) return;
     const now = Date.now();
     const copy: Question = {
       ...q,
@@ -118,14 +182,15 @@ export default function App() {
       createdAt: now,
       updatedAt: now,
     };
-    persistQuestions([copy, ...questions]);
+    void persistQuestions([copy, ...questions]);
   };
 
   const handleDeleteQuestion = (id: string) => {
+    if (!isAdmin) return;
     const next = questions.filter((q) => q.id !== id);
-    persistQuestions(next);
+    void persistQuestions(next);
     if (progress.wrongQueueIds.includes(id)) {
-      persistProgress({
+      void persistProgress({
         ...progress,
         wrongQueueIds: progress.wrongQueueIds.filter((qid) => qid !== id),
       });
@@ -137,11 +202,12 @@ export default function App() {
     importedTracks: string[],
     mode: 'merge' | 'replace'
   ) => {
+    if (!isAdmin) return;
     const mergedTracks = Array.from(new Set([...tracks, ...importedTracks]));
-    persistTracks(mergedTracks);
+    void persistTracks(mergedTracks);
 
     if (mode === 'replace') {
-      persistQuestions(imported);
+      void persistQuestions(imported);
     } else {
       const existingIds = new Set(questions.map((q) => q.id));
       const deduped = imported.map((q) =>
@@ -149,18 +215,20 @@ export default function App() {
           ? { ...q, id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }
           : q
       );
-      persistQuestions([...deduped, ...questions]);
+      void persistQuestions([...deduped, ...questions]);
     }
   };
 
   const handleLoadStarterSamples = () => {
+    if (!isAdmin) return;
     const samples = createStarterSampleQuestions();
-    persistQuestions(samples);
+    void persistQuestions(samples);
   };
 
   const handleClearAllQuestions = () => {
-    persistQuestions([]);
-    persistProgress({ ...progress, wrongQueueIds: [] });
+    if (!isAdmin) return;
+    void persistQuestions([]);
+    void persistProgress({ ...progress, wrongQueueIds: [] });
   };
 
   const handleRecordAnswer = (question: Question, isCorrect: boolean, userSummary: string) => {
@@ -187,7 +255,7 @@ export default function App() {
       ...progress.history,
     ].slice(0, 100);
 
-    persistProgress({
+    void persistProgress({
       ...progress,
       streakDays: streak.streakDays,
       lastPracticeDate: streak.lastPracticeDate,
@@ -210,10 +278,8 @@ export default function App() {
     setActiveTab('drill');
   };
 
-  const navItems: Array<{ id: TabKey; label: string; icon: typeof Play; badge?: number }> = [
-    { id: 'drill', label: 'Latihan', icon: Play },
-    { id: 'bank', label: 'Bank Soal', icon: Database, badge: questions.length },
-    { id: 'builder', label: editingQuestion ? 'Edit Soal' : 'Buat Soal', icon: PlusSquare },
+  const visitorNav: Array<{ id: TabKey; label: string; icon: typeof Play; badge?: number }> = [
+    { id: 'drill', label: 'Latihan', icon: Play, badge: questions.length > 0 ? questions.length : undefined },
     {
       id: 'progress',
       label: 'Progres',
@@ -222,21 +288,45 @@ export default function App() {
     },
   ];
 
+  const adminNav: Array<{ id: TabKey; label: string; icon: typeof Play; badge?: number }> = [
+    { id: 'bank', label: 'Admin Studio', icon: Database, badge: questions.length },
+    { id: 'builder', label: editingQuestion ? 'Edit Soal' : 'Buat Soal', icon: PlusSquare },
+    { id: 'drill', label: 'Simulasi Tes', icon: Play },
+    {
+      id: 'progress',
+      label: 'Progres',
+      icon: BarChart3,
+      badge: progress.wrongQueueIds.length > 0 ? progress.wrongQueueIds.length : undefined,
+    },
+  ];
+
+  const navItems = isAdmin ? adminNav : visitorNav;
+  const effectiveTab: TabKey =
+    !isAdmin && (activeTab === 'bank' || activeTab === 'builder') ? 'drill' : activeTab;
+
   return (
     <div className="min-h-screen bg-[#0b0f17] text-slate-100 flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-800/80 bg-[#0d121c]">
-        <div className="px-5 h-16 flex items-center gap-2.5 border-b border-slate-800/80">
-          <Terminal className="w-5 h-5 text-emerald-400 shrink-0" />
-          <span className="font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap">
-            InfraDrill
-          </span>
+        <div className="px-5 h-16 flex items-center justify-between gap-2 border-b border-slate-800/80">
+          <div className="flex items-center gap-2.5">
+            <Terminal className="w-5 h-5 text-emerald-400 shrink-0" />
+            <span className="font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap">
+              InfraDrill
+            </span>
+          </div>
+          {isAdmin && (
+            <span className="text-[11px] font-medium text-emerald-400 flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Admin
+            </span>
+          )}
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1.5" aria-label="Navigasi utama">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = effectiveTab === item.id;
             return (
               <button
                 key={item.id}
@@ -267,8 +357,27 @@ export default function App() {
 
         <div className="p-4 border-t border-slate-800/80 space-y-3">
           <PWAInstallButton />
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-[#121824] hover:border-rose-500/40 hover:text-rose-300 px-3.5 text-xs font-semibold text-slate-200 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              Logout Admin
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowLoginModal(true)}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-800 bg-[#121824] hover:border-slate-700 px-3.5 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+            >
+              <Lock className="w-3.5 h-3.5 text-slate-400" />
+              Admin Login
+            </button>
+          )}
           <div className="text-xs text-slate-500 font-mono tabular-nums">
-            {questions.length} soal · {progress.streakDays}h streak
+            {isAdmin ? 'Mode Admin' : 'Mode Visitor'} · {questions.length} soal
           </div>
         </div>
       </aside>
@@ -280,21 +389,30 @@ export default function App() {
           <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap">
             InfraDrill
           </span>
+          {isAdmin && (
+            <span className="text-[11px] font-medium text-emerald-400">· Admin</span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton />
-          {activeTab !== 'builder' && (
+          {isAdmin ? (
             <button
               type="button"
-              onClick={() => {
-                setEditingQuestion(null);
-                setActiveTab('builder');
-              }}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-semibold text-slate-950 whitespace-nowrap"
+              onClick={handleLogout}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#121824] px-3 text-xs font-semibold text-slate-200 whitespace-nowrap"
             >
-              <PlusSquare className="w-3.5 h-3.5" />
-              Buat Soal
+              <LogOut className="w-3.5 h-3.5 text-rose-400" />
+              Logout
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowLoginModal(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#121824] px-3 text-xs font-medium text-slate-200 whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5 text-slate-400" />
+              Admin Login
             </button>
           )}
         </div>
@@ -320,70 +438,81 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'drill' && (
-            <DrillArena
-              questions={questions}
-              tracks={tracks}
-              progress={progress}
-              forcedSingleQuestion={forcedSingleQuestion}
-              preferredMode={preferredMode}
-              onClearForcedQuestion={() => setForcedSingleQuestion(null)}
-              onClearPreferredMode={() => setPreferredMode(null)}
-              onRecordAnswer={handleRecordAnswer}
-              onGoToBuilder={() => {
-                setEditingQuestion(null);
-                setActiveTab('builder');
-              }}
-              onLoadStarterSamples={handleLoadStarterSamples}
-              onZoomImage={setZoomedImage}
-            />
-          )}
+          {!isHydrated ? (
+            <div className="space-y-4 max-w-4xl animate-pulse">
+              <div className="h-8 w-56 rounded-lg bg-slate-800/70" />
+              <div className="h-40 rounded-2xl bg-slate-800/50 border border-slate-800" />
+            </div>
+          ) : (
+            <>
+              {effectiveTab === 'drill' && (
+                <DrillArena
+                  isAdmin={isAdmin}
+                  questions={questions}
+                  tracks={tracks}
+                  progress={progress}
+                  forcedSingleQuestion={forcedSingleQuestion}
+                  preferredMode={preferredMode}
+                  onClearForcedQuestion={() => setForcedSingleQuestion(null)}
+                  onClearPreferredMode={() => setPreferredMode(null)}
+                  onRecordAnswer={handleRecordAnswer}
+                  onGoToBuilder={() => {
+                    if (!isAdmin) return;
+                    setEditingQuestion(null);
+                    setActiveTab('builder');
+                  }}
+                  onLoadStarterSamples={handleLoadStarterSamples}
+                  onZoomImage={setZoomedImage}
+                />
+              )}
 
-          {activeTab === 'bank' && (
-            <QuestionBank
-              questions={questions}
-              tracks={tracks}
-              storageUsage={storageUsage}
-              onCreateNew={() => {
-                setEditingQuestion(null);
-                setActiveTab('builder');
-              }}
-              onEdit={handleEditQuestion}
-              onDuplicate={handleDuplicateQuestion}
-              onDelete={handleDeleteQuestion}
-              onPracticeSingle={handlePracticeSingle}
-              onImportQuestions={handleImportQuestions}
-              onLoadStarterSamples={handleLoadStarterSamples}
-              onClearAll={handleClearAllQuestions}
-            />
-          )}
+              {effectiveTab === 'bank' && isAdmin && (
+                <QuestionBank
+                  questions={questions}
+                  tracks={tracks}
+                  storageUsage={storageUsage}
+                  onCreateNew={() => {
+                    setEditingQuestion(null);
+                    setActiveTab('builder');
+                  }}
+                  onEdit={handleEditQuestion}
+                  onDuplicate={handleDuplicateQuestion}
+                  onDelete={handleDeleteQuestion}
+                  onPracticeSingle={handlePracticeSingle}
+                  onImportQuestions={handleImportQuestions}
+                  onLoadStarterSamples={handleLoadStarterSamples}
+                  onClearAll={handleClearAllQuestions}
+                />
+              )}
 
-          {activeTab === 'builder' && (
-            <QuestionBuilder
-              tracks={tracks}
-              onAddTrack={handleAddTrack}
-              editingQuestion={editingQuestion}
-              onSaveQuestion={handleSaveQuestion}
-              onCancelEdit={() => {
-                setEditingQuestion(null);
-                setActiveTab('bank');
-              }}
-              onZoomImage={setZoomedImage}
-            />
-          )}
+              {effectiveTab === 'builder' && isAdmin && (
+                <QuestionBuilder
+                  tracks={tracks}
+                  onAddTrack={handleAddTrack}
+                  editingQuestion={editingQuestion}
+                  onSaveQuestion={handleSaveQuestion}
+                  onCancelEdit={() => {
+                    setEditingQuestion(null);
+                    setActiveTab('bank');
+                  }}
+                  onZoomImage={setZoomedImage}
+                />
+              )}
 
-          {activeTab === 'progress' && (
-            <ProgressView
-              progress={progress}
-              questions={questions}
-              tracks={tracks}
-              storageUsage={storageUsage}
-              onStartReviewQueue={() => {
-                setPreferredMode('review');
-                setActiveTab('drill');
-              }}
-              onResetProgress={() => persistProgress({ ...EMPTY_PROGRESS })}
-            />
+              {effectiveTab === 'progress' && (
+                <ProgressView
+                  progress={progress}
+                  questions={questions}
+                  tracks={tracks}
+                  storageUsage={storageUsage}
+                  onStartReviewQueue={() => {
+                    setPreferredMode('review');
+                    setActiveTab('drill');
+                  }}
+                  onResetProgress={() => void persistProgress({ ...EMPTY_PROGRESS })}
+                />
+              )}
+            </>
           )}
         </div>
       </main>
@@ -393,10 +522,14 @@ export default function App() {
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0d121c]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe"
         aria-label="Navigasi bawah mobile"
       >
-        <div className="grid grid-cols-4 h-16 items-center">
+        <div
+          className={`grid h-16 items-center ${
+            navItems.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+          }`}
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = effectiveTab === item.id;
             return (
               <button
                 key={item.id}
@@ -419,6 +552,11 @@ export default function App() {
         </div>
       </nav>
 
+      <AdminLoginModal
+        isOpen={showLoginModal}
+        onClose={() => setShowLoginModal(false)}
+        onSuccess={handleLoginSuccess}
+      />
       <OfflineIndicator />
       <ImageLightbox image={zoomedImage} onClose={() => setZoomedImage(null)} />
     </div>
