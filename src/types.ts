@@ -88,3 +88,15 @@ export interface StorageUsageInfo {
   estimatedLimitBytes: number;
   percentUsed: number;
 }
+
+export type NoteEntryType = 'directory' | 'file';
+
+export interface NoteEntry {
+  id: string;
+  name: string;
+  type: NoteEntryType;
+  parentId: string | null; // null represents root directory "/"
+  content?: string;
+  createdAt: number;
+  updatedAt: number;
+}

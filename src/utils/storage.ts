@@ -2,6 +2,7 @@ import { createStore, get, set } from 'idb-keyval';
 import {
   AppBackupPayload,
   DEFAULT_TRACKS,
+  NoteEntry,
   Question,
   StorageUsageInfo,
   SyntaxConfig,
@@ -19,6 +20,7 @@ const IDB_KEYS = {
   QUESTIONS: 'questions_v1',
   TRACKS: 'tracks_v1',
   PROGRESS: 'progress_v1',
+  NOTES: 'notes_v1',
   INITIALIZED: 'initialized_v1',
 };
 
@@ -101,6 +103,48 @@ export function createStarterSampleQuestions(): Question[] {
   ];
 }
 
+export function createStarterNotes(): NoteEntry[] {
+  const now = Date.now();
+  const linuxDirId = `dir-linux-${now}`;
+  const networkDirId = `dir-net-${now}`;
+  return [
+    {
+      id: linuxDirId,
+      name: 'linux',
+      type: 'directory',
+      parentId: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: networkDirId,
+      name: 'networking',
+      type: 'directory',
+      parentId: null,
+      createdAt: now + 1,
+      updatedAt: now + 1,
+    },
+    {
+      id: `file-readme-${now}`,
+      name: 'README.md',
+      type: 'file',
+      parentId: null,
+      content: `# Catatan Infrastruktur\n\nGunakan folder dan file ini untuk menyimpan catatan perintah CLI, konfigurasi server, atau rangkuman troubleshooting.\n\n- Tekan "Folder Baru" untuk membuat direktori.\n- Tekan "File Baru" untuk membuat catatan baru.\n- Semua data tersimpan lokal di IndexedDB browser.`,
+      createdAt: now + 2,
+      updatedAt: now + 2,
+    },
+    {
+      id: `file-systemd-${now}`,
+      name: 'systemd-cheatsheet.md',
+      type: 'file',
+      parentId: linuxDirId,
+      content: `# Perintah Dasar systemd\n\nsystemctl status <service>\nsystemctl reload <service>\nsystemctl restart <service>\nsystemctl enable --now <service>\njournalctl -u <service> -f -n 50`,
+      createdAt: now + 3,
+      updatedAt: now + 3,
+    },
+  ];
+}
+
 export class StorageQuotaError extends Error {
   constructor(message: string) {
     super(message);
@@ -112,6 +156,7 @@ export interface HydratedAppData {
   questions: Question[];
   tracks: string[];
   progress: UserProgress;
+  notes: NoteEntry[];
 }
 
 function parseLegacyJson<T>(key: string): T | null {
@@ -131,12 +176,18 @@ function parseLegacyJson<T>(key: string): T | null {
  */
 export async function hydrateAppData(): Promise<HydratedAppData> {
   try {
-    const [initialized, idbQuestions, idbTracks, idbProgress] = await Promise.all([
+    const [initialized, idbQuestions, idbTracks, idbProgress, idbNotes] = await Promise.all([
       get<boolean>(IDB_KEYS.INITIALIZED, infraStore),
       get<Question[]>(IDB_KEYS.QUESTIONS, infraStore),
       get<string[]>(IDB_KEYS.TRACKS, infraStore),
       get<UserProgress>(IDB_KEYS.PROGRESS, infraStore),
+      get<NoteEntry[]>(IDB_KEYS.NOTES, infraStore),
     ]);
+
+    const resolvedNotes = Array.isArray(idbNotes) ? idbNotes : createStarterNotes();
+    if (!Array.isArray(idbNotes)) {
+      await set(IDB_KEYS.NOTES, resolvedNotes, infraStore);
+    }
 
     if (initialized) {
       const tracks =
@@ -161,6 +212,7 @@ export async function hydrateAppData(): Promise<HydratedAppData> {
         questions: Array.isArray(idbQuestions) ? idbQuestions : [],
         tracks,
         progress,
+        notes: resolvedNotes,
       };
     }
 
@@ -196,6 +248,7 @@ export async function hydrateAppData(): Promise<HydratedAppData> {
       set(IDB_KEYS.QUESTIONS, initialQuestions, infraStore),
       set(IDB_KEYS.TRACKS, initialTracks, infraStore),
       set(IDB_KEYS.PROGRESS, initialProgress, infraStore),
+      set(IDB_KEYS.NOTES, resolvedNotes, infraStore),
       set(IDB_KEYS.INITIALIZED, true, infraStore),
     ]);
 
@@ -203,6 +256,7 @@ export async function hydrateAppData(): Promise<HydratedAppData> {
       questions: initialQuestions,
       tracks: initialTracks,
       progress: initialProgress,
+      notes: resolvedNotes,
     };
   } catch {
     // Fallback if IndexedDB is blocked (e.g., strict private mode)
@@ -210,6 +264,7 @@ export async function hydrateAppData(): Promise<HydratedAppData> {
       questions: createStarterSampleQuestions(),
       tracks: [...DEFAULT_TRACKS],
       progress: { ...EMPTY_PROGRESS },
+      notes: createStarterNotes(),
     };
   }
 }
@@ -241,13 +296,27 @@ export async function saveProgress(progress: UserProgress): Promise<void> {
   await set(IDB_KEYS.PROGRESS, trimmed, infraStore);
 }
 
+export async function saveNotes(notes: NoteEntry[]): Promise<void> {
+  try {
+    await set(IDB_KEYS.NOTES, notes, infraStore);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+      throw new StorageQuotaError(
+        'Kapasitas IndexedDB browser penuh. Ekspor backup catatan terlebih dahulu, lalu hapus file yang tidak terpakai.'
+      );
+    }
+    throw err;
+  }
+}
+
 export async function getStorageUsage(
   questions: Question[],
   tracks: string[],
-  progress: UserProgress
+  progress: UserProgress,
+  notes: NoteEntry[] = []
 ): Promise<StorageUsageInfo> {
   const approxDataBytes =
-    new Blob([JSON.stringify({ questions, tracks, progress })]).size;
+    new Blob([JSON.stringify({ questions, tracks, progress, notes })]).size;
 
   let estimatedLimitBytes = 250 * 1024 * 1024;
   if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {

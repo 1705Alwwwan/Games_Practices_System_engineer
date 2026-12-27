@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   BarChart3,
   Database,
+  FolderOpen,
   Lock,
   LogOut,
   Play,
@@ -13,18 +14,20 @@ import {
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { DrillArena, SessionMode } from './components/DrillArena';
 import { ImageLightbox } from './components/ImageLightbox';
+import { NotesStorage } from './components/NotesStorage';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProgressView } from './components/ProgressView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuestionBank } from './components/QuestionBank';
 import { QuestionBuilder } from './components/QuestionBuilder';
-import { ImageAttachment, Question, StorageUsageInfo, UserProgress } from './types';
+import { ImageAttachment, NoteEntry, Question, StorageUsageInfo, UserProgress } from './types';
 import { isAdminSessionActive, setAdminSessionActive } from './utils/auth';
 import {
   createStarterSampleQuestions,
   EMPTY_PROGRESS,
   getStorageUsage,
   hydrateAppData,
+  saveNotes,
   saveProgress,
   saveQuestions,
   saveTracks,
@@ -32,7 +35,7 @@ import {
   updateStreakOnAnswer,
 } from './utils/storage';
 
-type TabKey = 'drill' | 'progress' | 'bank' | 'builder';
+type TabKey = 'drill' | 'notes' | 'progress' | 'bank' | 'builder';
 
 export default function App() {
   const [isHydrated, setIsHydrated] = useState(false);
@@ -46,6 +49,7 @@ export default function App() {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [tracks, setTracks] = useState<string[]>([]);
   const [progress, setProgress] = useState<UserProgress>(EMPTY_PROGRESS);
+  const [notes, setNotes] = useState<NoteEntry[]>([]);
   const [storageUsage, setStorageUsage] = useState<StorageUsageInfo>({
     usedBytes: 0,
     estimatedLimitBytes: 250 * 1024 * 1024,
@@ -65,6 +69,7 @@ export default function App() {
       setQuestions(data.questions);
       setTracks(data.tracks);
       setProgress(data.progress);
+      setNotes(data.notes);
       setIsHydrated(true);
     });
     return () => {
@@ -75,13 +80,13 @@ export default function App() {
   useEffect(() => {
     if (!isHydrated) return;
     let active = true;
-    getStorageUsage(questions, tracks, progress).then((usage) => {
+    getStorageUsage(questions, tracks, progress, notes).then((usage) => {
       if (active) setStorageUsage(usage);
     });
     return () => {
       active = false;
     };
-  }, [isHydrated, questions, tracks, progress]);
+  }, [isHydrated, questions, tracks, progress, notes]);
 
   // Route protection: force non-admin users out of Admin-only tabs
   useEffect(() => {
@@ -125,6 +130,21 @@ export default function App() {
       if (err instanceof StorageQuotaError) {
         setStorageError(err.message);
       }
+    }
+  }, []);
+
+  const persistNotes = useCallback(async (next: NoteEntry[]) => {
+    try {
+      await saveNotes(next);
+      setNotes(next);
+      setStorageError(null);
+    } catch (err) {
+      if (err instanceof StorageQuotaError) {
+        setStorageError(err.message);
+      } else {
+        setStorageError('Gagal menyimpan catatan ke IndexedDB.');
+      }
+      throw err;
     }
   }, []);
 
@@ -278,8 +298,11 @@ export default function App() {
     setActiveTab('drill');
   };
 
-  const visitorNav: Array<{ id: TabKey; label: string; icon: typeof Play; badge?: number }> = [
+  const noteFileCount = notes.filter((n) => n.type === 'file').length;
+
+  const visitorNav: Array<{ id: TabKey; label: string; mobileLabel?: string; icon: typeof Play; badge?: number }> = [
     { id: 'drill', label: 'Latihan', icon: Play, badge: questions.length > 0 ? questions.length : undefined },
+    { id: 'notes', label: 'Catatan', icon: FolderOpen, badge: noteFileCount > 0 ? noteFileCount : undefined },
     {
       id: 'progress',
       label: 'Progres',
@@ -288,10 +311,11 @@ export default function App() {
     },
   ];
 
-  const adminNav: Array<{ id: TabKey; label: string; icon: typeof Play; badge?: number }> = [
-    { id: 'bank', label: 'Admin Studio', icon: Database, badge: questions.length },
-    { id: 'builder', label: editingQuestion ? 'Edit Soal' : 'Buat Soal', icon: PlusSquare },
-    { id: 'drill', label: 'Simulasi Tes', icon: Play },
+  const adminNav: Array<{ id: TabKey; label: string; mobileLabel?: string; icon: typeof Play; badge?: number }> = [
+    { id: 'bank', label: 'Admin Studio', mobileLabel: 'Studio', icon: Database, badge: questions.length },
+    { id: 'builder', label: editingQuestion ? 'Edit Soal' : 'Buat Soal', mobileLabel: 'Buat', icon: PlusSquare },
+    { id: 'drill', label: 'Simulasi Tes', mobileLabel: 'Tes', icon: Play },
+    { id: 'notes', label: 'Catatan', icon: FolderOpen, badge: noteFileCount > 0 ? noteFileCount : undefined },
     {
       id: 'progress',
       label: 'Progres',
@@ -499,6 +523,14 @@ export default function App() {
                 />
               )}
 
+              {effectiveTab === 'notes' && (
+                <NotesStorage
+                  notes={notes}
+                  storageUsage={storageUsage}
+                  onSaveNotes={persistNotes}
+                />
+              )}
+
               {effectiveTab === 'progress' && (
                 <ProgressView
                   progress={progress}
@@ -524,7 +556,7 @@ export default function App() {
       >
         <div
           className={`grid h-16 items-center ${
-            navItems.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+            navItems.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
           }`}
         >
           {navItems.map((item) => {
@@ -544,7 +576,7 @@ export default function App() {
               >
                 <Icon className="w-5 h-5" />
                 <span className="text-[11px] font-medium leading-none tracking-tight whitespace-nowrap">
-                  {item.label}
+                  {item.mobileLabel || item.label}
                 </span>
               </button>
             );
