@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   CornerLeftUp,
@@ -60,6 +61,68 @@ function sanitizeName(raw: string): string {
   return raw.trim().replace(/[\\/]/g, '-');
 }
 
+function replaceExtension(filename: string, targetExt: '.md' | '.txt'): string {
+  const cleaned = sanitizeName(filename) || 'catatan';
+  const base = cleaned.replace(/\.(md|markdown|txt)$/i, '');
+  return `${base || 'catatan'}${targetExt}`;
+}
+
+function ensureUniqueFileName(desired: string, existingLowerNames: Set<string>): string {
+  if (!existingLowerNames.has(desired.toLowerCase())) {
+    return desired;
+  }
+  const match = desired.match(/^(.*?)(\.[^.]+)$/);
+  const stem = match ? match[1] : desired;
+  const ext = match ? match[2] : '';
+  let counter = 1;
+  while (counter < 1000) {
+    const candidate = `${stem} (${counter})${ext}`;
+    if (!existingLowerNames.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    counter += 1;
+  }
+  return `${stem}-${Date.now()}${ext}`;
+}
+
+function downloadBlobFile(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function buildCombinedExport(
+  files: NoteEntry[],
+  format: 'md' | 'txt',
+  noteMap: Map<string, NoteEntry>
+): string {
+  const sorted = [...files].sort((a, b) =>
+    getEntryPath(a.id, noteMap).localeCompare(getEntryPath(b.id, noteMap))
+  );
+  if (format === 'md') {
+    return sorted
+      .map((file) => {
+        const fullPath = getEntryPath(file.id, noteMap);
+        const body = (file.content || '').trimEnd();
+        return `<!-- file: ${fullPath} -->\n# ${fullPath}\n\n${body}`;
+      })
+      .join('\n\n---\n\n');
+  }
+  return sorted
+    .map((file) => {
+      const fullPath = getEntryPath(file.id, noteMap);
+      const body = (file.content || '').trimEnd();
+      return `=== ${fullPath} ===\n\n${body}`;
+    })
+    .join('\n\n----------------------------------------\n\n');
+}
+
 export const NotesStorage: React.FC<NotesStorageProps> = ({
   notes,
   storageUsage,
@@ -91,10 +154,47 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
   // Delete confirm state
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Feedback banner & import ref
+  // Feedback banner, dropdowns & import ref
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showHeaderExportMenu, setShowHeaderExportMenu] = useState(false);
+  const [showEditorExportMenu, setShowEditorExportMenu] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const headerExportRef = useRef<HTMLDivElement>(null);
+  const editorExportRef = useRef<HTMLDivElement>(null);
+
+  // Close export dropdowns on outside click or Escape
+  useEffect(() => {
+    if (!showHeaderExportMenu && !showEditorExportMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        showHeaderExportMenu &&
+        headerExportRef.current &&
+        !headerExportRef.current.contains(e.target as Node)
+      ) {
+        setShowHeaderExportMenu(false);
+      }
+      if (
+        showEditorExportMenu &&
+        editorExportRef.current &&
+        !editorExportRef.current.contains(e.target as Node)
+      ) {
+        setShowEditorExportMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowHeaderExportMenu(false);
+        setShowEditorExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showHeaderExportMenu, showEditorExportMenu]);
 
   const noteMap = useMemo(() => {
     const m = new Map<string, NoteEntry>();
@@ -373,17 +473,44 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
     }
   };
 
-  const handleDownloadActiveFile = () => {
+  const handleDownloadActiveFileAs = (format: '.md' | '.txt' | 'original') => {
     if (!selectedFile) return;
-    const blob = new Blob([editorDraft], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = selectedFile.name;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const targetName =
+      format === 'original' ? selectedFile.name : replaceExtension(selectedFile.name, format);
+    const mimeType =
+      targetName.toLowerCase().endsWith('.md') || targetName.toLowerCase().endsWith('.markdown')
+        ? 'text/markdown;charset=utf-8'
+        : 'text/plain;charset=utf-8';
+    downloadBlobFile(targetName, editorDraft, mimeType);
+    setShowEditorExportMenu(false);
+    setShowHeaderExportMenu(false);
+    setStatusMsg(`File "${targetName}" berhasil diunduh.`);
+  };
+
+  const handleDownloadEntryDirect = (entry: NoteEntry) => {
+    if (entry.type !== 'file') return;
+    const mimeType =
+      entry.name.toLowerCase().endsWith('.md') || entry.name.toLowerCase().endsWith('.markdown')
+        ? 'text/markdown;charset=utf-8'
+        : 'text/plain;charset=utf-8';
+    downloadBlobFile(entry.name, entry.content || '', mimeType);
+    setStatusMsg(`File "${entry.name}" berhasil diunduh.`);
+  };
+
+  const handleExportAllAsText = (format: 'md' | 'txt') => {
+    const allFiles = notes.filter((n) => n.type === 'file');
+    if (allFiles.length === 0) {
+      setErrorMsg('Belum ada file catatan untuk diekspor.');
+      setShowHeaderExportMenu(false);
+      return;
+    }
+    const content = buildCombinedExport(allFiles, format, noteMap);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const filename = `infradrill-catatan-${dateStr}.${format}`;
+    const mimeType = format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8';
+    downloadBlobFile(filename, content, mimeType);
+    setShowHeaderExportMenu(false);
+    setStatusMsg(`${allFiles.length} catatan diekspor ke "${filename}".`);
   };
 
   const handleCopyContent = async () => {
@@ -403,56 +530,125 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
       exportedAt: new Date().toISOString(),
       notes,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const dateStr = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `infradrill-notes-${dateStr}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    setStatusMsg(`Backup ${fileCount} file & ${folderCount} folder berhasil diunduh.`);
+    downloadBlobFile(
+      `infradrill-notes-${dateStr}.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
+    setShowHeaderExportMenu(false);
+    setStatusMsg(`Backup ${fileCount} file & ${folderCount} folder berhasil diunduh (.json).`);
   };
 
-  const handleImportNotesBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleImportFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []);
+    if (fileList.length === 0) return;
     setErrorMsg(null);
     setStatusMsg(null);
-    try {
-      const parsed = JSON.parse(await file.text());
-      const rawList = Array.isArray(parsed) ? parsed : parsed?.notes;
-      if (!Array.isArray(rawList)) {
-        throw new Error('Format file backup catatan tidak valid.');
-      }
-      const valid: NoteEntry[] = rawList
-        .filter(
-          (item): item is NoteEntry =>
-            item &&
-            typeof item === 'object' &&
-            typeof item.id === 'string' &&
-            typeof item.name === 'string' &&
-            (item.type === 'directory' || item.type === 'file')
-        )
-        .map((item) => ({
-          id: item.id,
-          name: sanitizeName(item.name) || 'untitled',
-          type: item.type,
-          parentId: typeof item.parentId === 'string' ? item.parentId : null,
-          content: item.type === 'file' ? (typeof item.content === 'string' ? item.content : '') : undefined,
-          createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
-          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
-        }));
 
-      const existingIds = new Set(notes.map((n) => n.id));
-      const newOnes = valid.filter((n) => !existingIds.has(n.id));
-      const merged = [...notes, ...newOnes];
-      await onSaveNotes(merged);
-      setStatusMsg(`Berhasil mengimpor ${newOnes.length} item baru.`);
+    try {
+      let nextNotes = [...notes];
+      const existingNamesInCurrentDir = new Set(
+        nextNotes
+          .filter((n) => n.parentId === currentDirId && n.type === 'file')
+          .map((n) => n.name.toLowerCase())
+      );
+
+      let importedTextCount = 0;
+      let importedJsonCount = 0;
+      let lastImportedFile: NoteEntry | null = null;
+      const now = Date.now();
+
+      for (let i = 0; i < fileList.length; i++) {
+        const file = fileList[i];
+        const lowerName = file.name.toLowerCase();
+        const textContent = await file.text();
+
+        if (lowerName.endsWith('.json')) {
+          const parsed = JSON.parse(textContent);
+          const rawList = Array.isArray(parsed) ? parsed : parsed?.notes;
+          if (!Array.isArray(rawList)) {
+            throw new Error(`Format file JSON "${file.name}" tidak valid.`);
+          }
+          const valid: NoteEntry[] = rawList
+            .filter(
+              (item): item is NoteEntry =>
+                item &&
+                typeof item === 'object' &&
+                typeof item.id === 'string' &&
+                typeof item.name === 'string' &&
+                (item.type === 'directory' || item.type === 'file')
+            )
+            .map((item) => ({
+              id: item.id,
+              name: sanitizeName(item.name) || 'untitled',
+              type: item.type,
+              parentId: typeof item.parentId === 'string' ? item.parentId : null,
+              content:
+                item.type === 'file'
+                  ? typeof item.content === 'string'
+                    ? item.content
+                    : ''
+                  : undefined,
+              createdAt: typeof item.createdAt === 'number' ? item.createdAt : now,
+              updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : now,
+            }));
+
+          const existingIds = new Set(nextNotes.map((n) => n.id));
+          const newOnes = valid.filter((n) => !existingIds.has(n.id));
+          nextNotes = [...nextNotes, ...newOnes];
+          importedJsonCount += newOnes.length;
+        } else if (
+          lowerName.endsWith('.md') ||
+          lowerName.endsWith('.markdown') ||
+          lowerName.endsWith('.txt') ||
+          file.type === 'text/plain' ||
+          file.type === 'text/markdown'
+        ) {
+          const cleanOriginal = sanitizeName(file.name) || `catatan-${i + 1}.txt`;
+          const uniqueName = ensureUniqueFileName(cleanOriginal, existingNamesInCurrentDir);
+          existingNamesInCurrentDir.add(uniqueName.toLowerCase());
+
+          const newEntry: NoteEntry = {
+            id: `file-${now + i}-${Math.random().toString(36).slice(2, 6)}`,
+            name: uniqueName,
+            type: 'file',
+            parentId: currentDirId,
+            content: textContent,
+            createdAt: now + i,
+            updatedAt: now + i,
+          };
+          nextNotes.push(newEntry);
+          importedTextCount += 1;
+          lastImportedFile = newEntry;
+        } else {
+          throw new Error(
+            `Format "${file.name}" tidak didukung. Gunakan file .md, .txt, atau .json.`
+          );
+        }
+      }
+
+      await onSaveNotes(nextNotes);
+
+      if (lastImportedFile) {
+        setSelectedFileId(lastImportedFile.id);
+        setEditorDraft(lastImportedFile.content || '');
+        setIsDirty(false);
+        setMobileShowEditor(true);
+      }
+
+      const parts: string[] = [];
+      if (importedTextCount > 0) {
+        parts.push(
+          `${importedTextCount} file catatan diimpor ke ${getEntryPath(currentDirId, noteMap)}`
+        );
+      }
+      if (importedJsonCount > 0) {
+        parts.push(`${importedJsonCount} item backup JSON ditambahkan`);
+      }
+      setStatusMsg(parts.length > 0 ? `Berhasil: ${parts.join(' · ')}.` : 'Tidak ada item baru yang diimpor.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca file backup catatan.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca file yang dipilih.');
     } finally {
       if (importInputRef.current) importInputRef.current.value = '';
     }
@@ -483,31 +679,108 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
           <input
             ref={importInputRef}
             type="file"
-            accept=".json,application/json"
-            onChange={handleImportNotesBackup}
+            multiple
+            accept=".md,.markdown,.txt,.json,text/markdown,text/plain,application/json"
+            onChange={handleImportFiles}
             className="hidden"
           />
           <button
             type="button"
             onClick={() => importInputRef.current?.click()}
+            title="Impor file .md, .txt, atau backup .json"
             className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#121824] px-3.5 text-xs font-medium text-slate-200 hover:border-slate-600 transition-colors whitespace-nowrap"
           >
             <Upload className="w-4 h-4 text-slate-400" />
             Import
           </button>
-          <button
-            type="button"
-            onClick={handleExportNotesBackup}
-            disabled={notes.length === 0}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#121824] px-3.5 text-xs font-medium text-slate-200 hover:border-slate-600 disabled:opacity-40 transition-colors whitespace-nowrap"
-          >
-            <Download className="w-4 h-4 text-slate-400" />
-            Backup JSON
-          </button>
+
+          <div ref={headerExportRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowHeaderExportMenu((v) => !v)}
+              disabled={notes.length === 0}
+              aria-haspopup="menu"
+              aria-expanded={showHeaderExportMenu}
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#121824] px-3.5 text-xs font-medium text-slate-200 hover:border-slate-600 disabled:opacity-40 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-4 h-4 text-slate-400" />
+              Export
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+
+            {showHeaderExportMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-60 z-30 rounded-xl border border-slate-700 bg-[#121824] p-1.5 shadow-xl shadow-black/40"
+              >
+                {selectedFile && (
+                  <>
+                    <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-slate-500">
+                      File Aktif
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleDownloadActiveFileAs('.md')}
+                      className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 transition-colors"
+                    >
+                      <span>Export file sebagai Markdown</span>
+                      <span className="font-mono text-emerald-400">.md</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleDownloadActiveFileAs('.txt')}
+                      className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 transition-colors"
+                    >
+                      <span>Export file sebagai Teks</span>
+                      <span className="font-mono text-emerald-400">.txt</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-800" />
+                  </>
+                )}
+
+                <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-slate-500">
+                  Semua Catatan ({fileCount} file)
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={fileCount === 0}
+                  onClick={() => handleExportAllAsText('md')}
+                  className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                >
+                  <span>Gabungkan semua catatan</span>
+                  <span className="font-mono text-emerald-400">.md</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={fileCount === 0}
+                  onClick={() => handleExportAllAsText('txt')}
+                  className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                >
+                  <span>Gabungkan semua catatan</span>
+                  <span className="font-mono text-emerald-400">.txt</span>
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleExportNotesBackup}
+                  className="w-full min-h-[40px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 transition-colors"
+                >
+                  <span>Backup struktur folder</span>
+                  <span className="font-mono text-slate-400">.json</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => handleOpenCreate('directory')}
@@ -690,7 +963,7 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari folder, nama file, atau isi catatan..."
+                placeholder="Cari folder atau catatan..."
                 className="w-full min-h-[40px] rounded-xl border border-slate-800 bg-[#0b0f17] pl-9 pr-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -817,6 +1090,17 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
                           </button>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {entry.type === 'file' && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadEntryDirect(entry)}
+                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
+                                title={`Unduh ${entry.name}`}
+                                aria-label={`Unduh ${entry.name}`}
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -974,15 +1258,46 @@ export const NotesStorage: React.FC<NotesStorageProps> = ({
                   >
                     {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadActiveFile}
-                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-700 bg-[#121824] text-slate-300 hover:text-white"
-                    title="Unduh file ini"
-                    aria-label="Unduh file ini"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                  </button>
+                  <div ref={editorExportRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowEditorExportMenu((v) => !v)}
+                      aria-haspopup="menu"
+                      aria-expanded={showEditorExportMenu}
+                      className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#121824] px-2.5 text-xs font-medium text-slate-200 hover:text-white transition-colors"
+                      title="Export file catatan"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-400" />
+                      <span className="hidden sm:inline">Export</span>
+                      <ChevronDown className="w-3 h-3 text-slate-400" />
+                    </button>
+
+                    {showEditorExportMenu && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 mt-1.5 w-48 z-30 rounded-xl border border-slate-700 bg-[#121824] p-1.5 shadow-xl shadow-black/40"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleDownloadActiveFileAs('.md')}
+                          className="w-full min-h-[38px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 transition-colors"
+                        >
+                          <span>Unduh Markdown</span>
+                          <span className="font-mono text-emerald-400">.md</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleDownloadActiveFileAs('.txt')}
+                          className="w-full min-h-[38px] flex items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs text-slate-200 hover:bg-slate-800 transition-colors"
+                        >
+                          <span>Unduh Teks</span>
+                          <span className="font-mono text-emerald-400">.txt</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => void handleManualSave()}
