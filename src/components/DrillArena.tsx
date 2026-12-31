@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -13,12 +13,11 @@ import {
   Shuffle,
   Sparkles,
   Terminal,
-  Trash2,
-  X,
 } from 'lucide-react';
 import { ImageAttachment, Question, QuestionType, UserProgress } from '../types';
 import { evaluateSyntaxAnswer } from '../utils/storage';
 import { ResilientImagePreview } from './ImageLightbox';
+import { ShellCommandInput } from './ShellCommandInput';
 
 interface DrillArenaProps {
   isAdmin: boolean;
@@ -43,8 +42,6 @@ interface SessionResultItem {
   isCorrect: boolean;
   userAnswerSummary: string;
 }
-
-const QUICK_KEYS = ['-', '--', '/', '|', '\\', ':', '=', '_', '"', "'", '~', '*', '$'];
 
 function shuffleArray<T>(items: T[]): T[] {
   const copy = [...items];
@@ -106,8 +103,6 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
     isCorrect: boolean;
     detailNote: string;
   } | null>(null);
-
-  const syntaxInputRef = useRef<HTMLInputElement>(null);
 
   const reviewQuestions = useMemo(
     () => questions.filter((q) => progress.wrongQueueIds.includes(q.id)),
@@ -182,60 +177,6 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
   };
 
   const activeQuestion = sessionQueue ? sessionQueue[currentIndex] : null;
-
-  const insertQuickKey = (token: string) => {
-    const el = syntaxInputRef.current;
-    if (!el) {
-      setSyntaxInput((prev) => prev + token);
-      return;
-    }
-    const start = el.selectionStart ?? syntaxInput.length;
-    const end = el.selectionEnd ?? syntaxInput.length;
-    const nextVal = syntaxInput.slice(0, start) + token + syntaxInput.slice(end);
-    setSyntaxInput(nextVal);
-    requestAnimationFrame(() => {
-      el.focus();
-      const caret = start + token.length;
-      el.setSelectionRange(caret, caret);
-    });
-  };
-
-  const commitSyntaxLine = () => {
-    if (submittedState) return;
-    const line = syntaxInput.trim();
-    if (!line) {
-      syntaxInputRef.current?.focus();
-      return;
-    }
-    setSyntaxCommands((prev) => [...prev, line]);
-    setSyntaxInput('');
-    requestAnimationFrame(() => {
-      syntaxInputRef.current?.focus();
-    });
-  };
-
-  const removeSyntaxLine = (index: number) => {
-    if (submittedState) return;
-    setSyntaxCommands((prev) => prev.filter((_, idx) => idx !== index));
-    syntaxInputRef.current?.focus();
-  };
-
-  const editSyntaxLine = (index: number) => {
-    if (submittedState) return;
-    const target = syntaxCommands[index];
-    if (target === undefined) return;
-    setSyntaxCommands((prev) => {
-      const next = prev.filter((_, idx) => idx !== index);
-      if (syntaxInput.trim()) {
-        next.push(syntaxInput.trim());
-      }
-      return next;
-    });
-    setSyntaxInput(target);
-    requestAnimationFrame(() => {
-      syntaxInputRef.current?.focus();
-    });
-  };
 
   const moveOrderingItem = (fromIdx: number, toIdx: number) => {
     if (toIdx < 0 || toIdx >= orderingItems.length || fromIdx === toIdx) return;
@@ -566,141 +507,28 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
         {/* Interactive Answer Input */}
         <form onSubmit={handleSubmitAnswer} className="space-y-4">
           {activeQuestion.type === 'syntax' && (
-            <div className="rounded-2xl border border-slate-800 bg-[#0d121c] p-4 sm:p-5 space-y-3">
-              {/* Mobile-friendly CLI/PowerShell Quick Keys */}
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-xs text-slate-400">Tombol Simbol Cepat (Quick-Keys)</span>
-                  {syntaxCommands.length > 0 && !submittedState && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSyntaxCommands([]);
-                        syntaxInputRef.current?.focus();
-                      }}
-                      className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-rose-300 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Bersihkan
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_KEYS.map((keyChar) => (
-                    <button
-                      key={keyChar}
-                      type="button"
-                      disabled={Boolean(submittedState)}
-                      onClick={() => insertQuickKey(keyChar)}
-                      className="min-h-[44px] min-w-[42px] px-2.5 rounded-lg border border-slate-700/90 bg-[#151d2c] hover:bg-slate-800 active:scale-95 font-mono text-sm font-semibold text-emerald-300 transition-transform disabled:opacity-40"
-                    >
-                      {keyChar}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    disabled={Boolean(submittedState) || !syntaxInput.trim()}
-                    onClick={commitSyntaxLine}
-                    className="min-h-[44px] px-3.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-95 font-mono text-xs font-semibold text-emerald-200 transition-transform disabled:opacity-40"
-                    title="Masukkan perintah ke shell (baris baru)"
-                  >
-                    Enter ↵
-                  </button>
-                </div>
-              </div>
-
-              {/* Interactive Multi-Line Shell Buffer */}
-              <div
-                className="rounded-xl border border-slate-700 bg-[#080b11] p-3 sm:p-3.5 space-y-2 focus-within:border-emerald-500 transition-colors"
-                onClick={() => {
-                  if (!submittedState) syntaxInputRef.current?.focus();
+            <div className="rounded-2xl border border-slate-800 bg-[#0d121c] p-4 sm:p-5">
+              <ShellCommandInput
+                commands={syntaxCommands}
+                draft={syntaxInput}
+                onChangeCommands={setSyntaxCommands}
+                onChangeDraft={setSyntaxInput}
+                promptSymbol={activeQuestion.track.toLowerCase().includes('windows') ? 'PS>' : '$'}
+                disabled={Boolean(submittedState)}
+                hideInputWhenDisabled
+                onCtrlEnter={() => {
+                  if (syntaxCommands.length > 0 || syntaxInput.trim().length > 0) {
+                    handleSubmitAnswer();
+                  }
                 }}
-              >
-                {syntaxCommands.length > 0 && (
-                  <div className="space-y-1.5 pb-1.5 border-b border-slate-800/80">
-                    {syntaxCommands.map((cmd, idx) => (
-                      <div
-                        key={`${idx}-${cmd}`}
-                        className="group flex items-start justify-between gap-2 font-mono text-sm"
-                      >
-                        <button
-                          type="button"
-                          disabled={Boolean(submittedState)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            editSyntaxLine(idx);
-                          }}
-                          title={submittedState ? undefined : 'Klik untuk mengedit baris ini'}
-                          className="flex items-start gap-2.5 text-left min-w-0 flex-1 text-slate-200 hover:text-white disabled:hover:text-slate-200"
-                        >
-                          <span className="font-bold text-emerald-500/80 select-none shrink-0">
-                            {activeQuestion.track.toLowerCase().includes('windows') ? 'PS>' : '$'}
-                          </span>
-                          <span className="break-all">{cmd}</span>
-                        </button>
-                        {!submittedState && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeSyntaxLine(idx);
-                            }}
-                            className="text-slate-500 hover:text-rose-400 p-1 shrink-0"
-                            aria-label="Hapus baris perintah"
-                            title="Hapus baris ini"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {(!submittedState || syntaxInput.trim().length > 0 || syntaxCommands.length === 0) && (
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono text-sm font-bold text-emerald-400 select-none shrink-0">
-                      {activeQuestion.track.toLowerCase().includes('windows') ? 'PS>' : '$'}
-                    </span>
-                    <input
-                      ref={syntaxInputRef}
-                      type="text"
-                      value={syntaxInput}
-                      onChange={(e) => setSyntaxInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          if (e.ctrlKey || e.metaKey) {
-                            if (syntaxCommands.length > 0 || syntaxInput.trim().length > 0) {
-                              handleSubmitAnswer();
-                            }
-                          } else {
-                            commitSyntaxLine();
-                          }
-                        }
-                      }}
-                      disabled={Boolean(submittedState)}
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      autoComplete="off"
-                      spellCheck={false}
-                      enterKeyHint="enter"
-                      placeholder={
-                        syntaxCommands.length > 0
-                          ? 'Ketik perintah berikutnya lalu tekan Enter...'
-                          : 'Ketik perintah lalu tekan Enter untuk baris baru...'
-                      }
-                      className="w-full min-h-[40px] bg-transparent font-mono text-sm sm:text-base text-slate-100 placeholder:text-slate-600 focus:outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {!submittedState && (
-                <p className="text-xs text-slate-500">
-                  Tekan <kbd className="font-mono text-slate-400">Enter</kbd> untuk memasukkan perintah ke shell tanpa mengirim jawaban. Klik <strong className="text-slate-400 font-medium">Periksa Jawaban</strong> (atau <kbd className="font-mono text-slate-400">Ctrl+Enter</kbd>) jika sudah selesai.
-                </p>
-              )}
+                helperText={
+                  <>
+                    Tekan <kbd className="font-mono text-slate-400">Enter</kbd> untuk memasukkan perintah ke shell tanpa mengirim jawaban. Klik{' '}
+                    <strong className="text-slate-400 font-medium">Periksa Jawaban</strong> (atau{' '}
+                    <kbd className="font-mono text-slate-400">Ctrl+Enter</kbd>) jika sudah selesai.
+                  </>
+                }
+              />
             </div>
           )}
 
@@ -875,8 +703,11 @@ export const DrillArena: React.FC<DrillArenaProps> = ({
                     {activeQuestion.syntaxConfig.primaryAnswer}
                   </pre>
                   {activeQuestion.syntaxConfig.acceptedAliases.length > 0 && (
-                    <p className="text-xs text-slate-400 font-mono">
-                      Alias valid: {activeQuestion.syntaxConfig.acceptedAliases.join(' | ')}
+                    <p className="text-xs text-slate-400 font-mono whitespace-pre-wrap break-all">
+                      Alias valid:{' '}
+                      {activeQuestion.syntaxConfig.acceptedAliases
+                        .map((a) => a.replace(/\r?\n/g, ' ↵ '))
+                        .join(' | ')}
                     </p>
                   )}
                 </div>

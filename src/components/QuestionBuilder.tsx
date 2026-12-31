@@ -13,6 +13,21 @@ import {
 } from 'lucide-react';
 import { ImageAttachment, Question, QuestionType } from '../types';
 import { ImageAttachmentField } from './ImageAttachmentField';
+import { ShellCommandInput } from './ShellCommandInput';
+
+function parseCommandBuffer(raw: string): { commands: string[]; draft: string } {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length > 1) {
+    return { commands: lines, draft: '' };
+  }
+  if (lines.length === 1) {
+    return { commands: [], draft: lines[0] };
+  }
+  return { commands: [], draft: '' };
+}
 
 interface QuestionBuilderProps {
   tracks: string[];
@@ -63,8 +78,10 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
   const [explanationImage, setExplanationImage] = useState<ImageAttachment | undefined>(undefined);
 
   // Syntax config
-  const [primaryAnswer, setPrimaryAnswer] = useState('');
+  const [primaryCommands, setPrimaryCommands] = useState<string[]>([]);
+  const [primaryDraft, setPrimaryDraft] = useState('');
   const [aliases, setAliases] = useState<string[]>([]);
+  const [aliasCommands, setAliasCommands] = useState<string[]>([]);
   const [aliasDraft, setAliasDraft] = useState('');
   const [requiredKeywords, setRequiredKeywords] = useState<string[]>([]);
   const [keywordDraft, setKeywordDraft] = useState('');
@@ -93,13 +110,20 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
       setExplanationImage(editingQuestion.explanationImage);
 
       if (editingQuestion.syntaxConfig) {
-        setPrimaryAnswer(editingQuestion.syntaxConfig.primaryAnswer);
+        const parsedPrimary = parseCommandBuffer(editingQuestion.syntaxConfig.primaryAnswer);
+        setPrimaryCommands(parsedPrimary.commands);
+        setPrimaryDraft(parsedPrimary.draft);
         setAliases(editingQuestion.syntaxConfig.acceptedAliases || []);
+        setAliasCommands([]);
+        setAliasDraft('');
         setRequiredKeywords(editingQuestion.syntaxConfig.requiredKeywords || []);
         setCaseSensitive(editingQuestion.syntaxConfig.caseSensitive);
       } else {
-        setPrimaryAnswer('');
+        setPrimaryCommands([]);
+        setPrimaryDraft('');
         setAliases([]);
+        setAliasCommands([]);
+        setAliasDraft('');
         setRequiredKeywords([]);
         setCaseSensitive(false);
       }
@@ -130,8 +154,10 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
     setExplanation('');
     setQuestionImage(undefined);
     setExplanationImage(undefined);
-    setPrimaryAnswer('');
+    setPrimaryCommands([]);
+    setPrimaryDraft('');
     setAliases([]);
+    setAliasCommands([]);
     setAliasDraft('');
     setRequiredKeywords([]);
     setKeywordDraft('');
@@ -152,11 +178,12 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
   };
 
   const handleAddAlias = () => {
-    const trimmed = aliasDraft.trim();
-    if (!trimmed) return;
-    if (!aliases.includes(trimmed)) {
-      setAliases([...aliases, trimmed]);
+    const combined = [...aliasCommands, aliasDraft.trim()].filter(Boolean).join('\n');
+    if (!combined) return;
+    if (!aliases.includes(combined)) {
+      setAliases([...aliases, combined]);
     }
+    setAliasCommands([]);
     setAliasDraft('');
   };
 
@@ -211,12 +238,13 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
     };
 
     if (type === 'syntax') {
-      if (!primaryAnswer.trim()) {
+      const combinedPrimary = [...primaryCommands, primaryDraft.trim()].filter(Boolean).join('\n');
+      if (!combinedPrimary) {
         setFormError('Jawaban sintaks utama wajib diisi untuk mode Syntax / CLI Recall.');
         return;
       }
       base.syntaxConfig = {
-        primaryAnswer: primaryAnswer.trim(),
+        primaryAnswer: combinedPrimary,
         acceptedAliases: aliases,
         requiredKeywords,
         caseSensitive,
@@ -453,57 +481,81 @@ export const QuestionBuilder: React.FC<QuestionBuilderProps> = ({
               <label htmlFor="primary-cmd" className="block text-sm font-medium text-slate-200 mb-2">
                 Sintaks / Perintah Utama <span className="text-rose-400">*</span>
               </label>
-              <input
-                id="primary-cmd"
-                type="text"
-                value={primaryAnswer}
-                onChange={(e) => setPrimaryAnswer(e.target.value)}
-                placeholder="systemctl reload nginx"
-                className="w-full min-h-[44px] rounded-xl border border-slate-700 bg-[#0b0f17] px-3.5 font-mono text-sm text-emerald-300 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
-              />
+              <div className="rounded-xl border border-slate-800 bg-[#0d121c] p-3.5 sm:p-4">
+                <ShellCommandInput
+                  inputId="primary-cmd"
+                  commands={primaryCommands}
+                  draft={primaryDraft}
+                  onChangeCommands={setPrimaryCommands}
+                  onChangeDraft={setPrimaryDraft}
+                  promptSymbol={track.toLowerCase().includes('windows') ? 'PS>' : '$'}
+                  clearAllOnClear
+                  placeholderFirst="systemctl reload nginx"
+                  placeholderNext="Ketik perintah berikutnya lalu tekan Enter..."
+                  helperText={
+                    <>
+                      Tekan <kbd className="font-mono text-slate-400">Enter</kbd> untuk menambah baris perintah ke shell (sama seperti panel latihan user). Paste teks multi-baris juga otomatis dipecah per baris, dan semua baris ikut tersimpan saat menekan{' '}
+                      <strong className="text-slate-400 font-medium">
+                        {editingQuestion ? 'Simpan Perubahan' : 'Simpan ke Bank Soal'}
+                      </strong>
+                      .
+                    </>
+                  }
+                />
+              </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-200 mb-1">
+              <label htmlFor="alias-cmd" className="block text-sm font-medium text-slate-200 mb-1">
                 Variasi / Alias Jawaban Valid (opsional)
               </label>
               <p className="text-xs text-slate-400 mb-2.5">
-                Tambahkan sintaks alternatif yang tetap dianggap benar (misal tanpa sudo atau urutan flag berbeda).
+                Tambahkan sintaks alternatif (satu baris atau multi-baris) yang tetap dianggap benar.
               </p>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={aliasDraft}
-                  onChange={(e) => setAliasDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddAlias();
-                    }
-                  }}
-                  placeholder="sudo systemctl reload nginx"
-                  className="flex-1 min-h-[44px] rounded-xl border border-slate-700 bg-[#0b0f17] px-3.5 font-mono text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+              <div className="rounded-xl border border-slate-800 bg-[#0d121c] p-3.5 sm:p-4 space-y-3">
+                <ShellCommandInput
+                  inputId="alias-cmd"
+                  commands={aliasCommands}
+                  draft={aliasDraft}
+                  onChangeCommands={setAliasCommands}
+                  onChangeDraft={setAliasDraft}
+                  promptSymbol={track.toLowerCase().includes('windows') ? 'PS>' : '$'}
+                  clearAllOnClear
+                  showQuickKeys={false}
+                  onCtrlEnter={handleAddAlias}
+                  placeholderFirst="sudo systemctl reload nginx"
+                  placeholderNext="Ketik baris alias berikutnya lalu tekan Enter..."
+                  helperText={
+                    <>
+                      Tekan <kbd className="font-mono text-slate-400">Enter</kbd> untuk baris baru, atau{' '}
+                      <kbd className="font-mono text-slate-400">Ctrl+Enter</kbd> / tombol{' '}
+                      <strong className="text-slate-400 font-medium">Tambah Alias</strong> untuk menambahkan.
+                    </>
+                  }
                 />
-                <button
-                  type="button"
-                  onClick={handleAddAlias}
-                  className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-slate-200 transition-colors whitespace-nowrap"
-                >
-                  Tambah Alias
-                </button>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={aliasCommands.length === 0 && !aliasDraft.trim()}
+                    onClick={handleAddAlias}
+                    className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-sm font-medium text-slate-200 transition-colors whitespace-nowrap"
+                  >
+                    Tambah Alias
+                  </button>
+                </div>
               </div>
               {aliases.length > 0 && (
                 <ul className="mt-2.5 space-y-1.5">
                   {aliases.map((al, i) => (
                     <li
                       key={`${al}-${i}`}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0b0f17] px-3 py-2 font-mono text-xs text-slate-300"
+                      className="flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-[#0b0f17] px-3 py-2 font-mono text-xs text-slate-300"
                     >
-                      <span className="truncate">{al}</span>
+                      <pre className="whitespace-pre-wrap break-all flex-1">{al}</pre>
                       <button
                         type="button"
                         onClick={() => setAliases(aliases.filter((_, idx) => idx !== i))}
-                        className="text-slate-400 hover:text-rose-400 p-1"
+                        className="text-slate-400 hover:text-rose-400 p-1 shrink-0"
                         aria-label="Hapus alias"
                       >
                         <X className="w-4 h-4" />

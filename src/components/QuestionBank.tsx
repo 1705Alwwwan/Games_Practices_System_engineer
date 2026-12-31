@@ -377,7 +377,7 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
 
                   {item.type === 'syntax' && item.syntaxConfig && (
                     <p className="pt-1 font-mono text-xs text-slate-300 truncate">
-                      $ {item.syntaxConfig.primaryAnswer}
+                      $ {item.syntaxConfig.primaryAnswer.replace(/\r?\n/g, ' ↵ ')}
                     </p>
                   )}
                 </div>
