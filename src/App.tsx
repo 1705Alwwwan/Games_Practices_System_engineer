@@ -59,8 +59,15 @@ export default function App() {
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
   const [forcedSingleQuestion, setForcedSingleQuestion] = useState<Question | null>(null);
   const [preferredMode, setPreferredMode] = useState<SessionMode | null>(null);
+  const [homeResetSignal, setHomeResetSignal] = useState(0);
   const [zoomedImage, setZoomedImage] = useState<ImageAttachment | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+
+  const handleGoHome = useCallback(() => {
+    setEditingQuestion(null);
+    setActiveTab('drill');
+    setHomeResetSignal((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -333,12 +340,17 @@ export default function App() {
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-800/80 bg-[#0d121c]">
         <div className="px-5 h-16 flex items-center justify-between gap-2 border-b border-slate-800/80">
-          <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleGoHome}
+            className="flex items-center gap-2.5 text-left rounded-lg py-1 pr-2 hover:opacity-85 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            title="Kembali ke halaman utama Latihan"
+          >
             <Terminal className="w-5 h-5 text-emerald-400 shrink-0" />
             <span className="font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap">
               InfraDrill
             </span>
-          </div>
+          </button>
           {isAdmin && (
             <span className="text-[11px] font-medium text-emerald-400 flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5" />
@@ -409,10 +421,17 @@ export default function App() {
       {/* Mobile Sticky Top Header (≤ 56px) */}
       <header className="lg:hidden sticky top-0 z-30 h-14 bg-[#0d121c]/90 backdrop-blur-md border-b border-slate-800/80 px-4 flex items-center justify-between gap-4 pt-safe">
         <div className="flex items-center gap-2 shrink-0">
-          <Terminal className="w-5 h-5 text-emerald-400" />
-          <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap">
-            InfraDrill
-          </span>
+          <button
+            type="button"
+            onClick={handleGoHome}
+            className="min-h-[40px] flex items-center gap-2 text-left rounded-lg pr-1 hover:opacity-85 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            title="Kembali ke halaman utama Latihan"
+          >
+            <Terminal className="w-5 h-5 text-emerald-400" />
+            <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap">
+              InfraDrill
+            </span>
+          </button>
           {isAdmin && (
             <span className="text-[11px] font-medium text-emerald-400">· Admin</span>
           )}
@@ -477,6 +496,7 @@ export default function App() {
                   progress={progress}
                   forcedSingleQuestion={forcedSingleQuestion}
                   preferredMode={preferredMode}
+                  homeResetSignal={homeResetSignal}
                   onClearForcedQuestion={() => setForcedSingleQuestion(null)}
                   onClearPreferredMode={() => setPreferredMode(null)}
                   onRecordAnswer={handleRecordAnswer}
